@@ -120,3 +120,46 @@ Freshness failures are silent — the system answers fluently from last quarter'
 Reproduce with the logged trace: the exact query, retrieved chunks, reranker scores, prompt, and answer. Then classify: was the right chunk in the index? Retrieved? Ranked into the prompt? Used correctly by the model? Each answer points at a different fix — ingestion, chunking, hybrid search, reranking, or prompt.
 Add the failing question to the golden eval set so the fix is verified and the regression cannot return unnoticed. Without traces and an eval set, debugging RAG is guesswork.
 **Say this:** "I trace every RAG request end to end, so a wrong answer tells me exactly which stage failed — and then it becomes a permanent eval case."
+
+## My RAG pipeline walkthrough
+
+### Why RAG?
+
+An LLM has two main limitations:
+
+1. It only knows its training data. It does not know a company's internal documents, wiki pages, Confluence pages, or Jira tickets.
+2. It can hallucinate — produce a confident answer that is incorrect.
+
+RAG addresses both by retrieving relevant, grounded context at query time and giving that context to the LLM to answer from.
+
+RAG has two pipelines: an **indexing pipeline** (offline) and a **query pipeline** (online).
+
+### Indexing pipeline
+
+1. **Ingest and parse** source documents (PDFs, wiki pages, internal docs).
+2. **Clean** the extracted text — remove blank pages, repeated headers and footers, and other noise. Keep useful metadata such as the source document and which roles may access it.
+3. **Chunk** the cleaned content into smaller pieces.
+   - Chunk size matters: too large dilutes the relevant context, too small loses the semantic context between pieces.
+   - Strategies:
+     - **Fixed-size** — split by a set number of tokens or characters.
+     - **Recursive** — try larger boundaries first (paragraphs, sections), then smaller boundaries if a piece is still too large.
+     - **Structure-aware** — split following headings and paragraphs.
+     - **Semantic** — split based on semantic relationships between sentences.
+   - I chose **recursive chunking**: it keeps paragraphs and sections together, which preserves relevance. Semantic chunking was too costly, and structure-aware chunking was not sufficient because many PDFs and files do not have reliable structure.
+4. **Embed** each chunk with an embedding model. An embedding is a dense numerical vector representation of the chunk's meaning. With an AWS-based stack, Amazon Titan embeddings are a natural fit.
+5. **Store** the embeddings in a vector database such as Pinecone, with metadata stored alongside each embedding — for example the source document and which roles can access that chunk. That metadata is what enables multi-tenant isolation and role-based filtering at query time.
+6. **Re-index** when a document changes, so the vector store stays in sync with the source and stale chunks are removed.
+
+### Query pipeline
+
+1. Embed the user's query with the same embedding model.
+2. Retrieve candidates with **hybrid search**:
+   - **Semantic search** using cosine similarity over embeddings.
+   - **Keyword search** using BM25, which is strong on exact terms, names, and IDs that embeddings can blur.
+3. Apply **metadata / role-based filtering**, so a user only retrieves chunks their role is allowed to access.
+4. **Rerank** the retrieved chunks by relevance to the query.
+5. Pass the **top-k** chunks to the LLM as grounded context, and generate the answer from that context — ideally with citations back to the source documents.
+
+### Say this in an interview
+
+> "RAG has an indexing pipeline and a query pipeline. In indexing, we parse and clean documents, chunk them — I used recursive chunking so paragraphs and sections stay together — embed the chunks, and store them in Pinecone with metadata for role-based access. At query time we embed the question, run hybrid search with cosine similarity and BM25, filter by the user's role, rerank, and give the top-k chunks to the LLM so the answer is grounded in company documents instead of hallucinated."
